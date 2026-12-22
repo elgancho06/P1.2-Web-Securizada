@@ -1,0 +1,194 @@
+
+name: p12-web-securizada
+
+# Extensión y ancla reutilizables: reinicio, raíz de solo lectura y menor privilegio.
+# Se retiran capacidades y se impide obtener privilegios nuevos.
+# La rotación limita el espacio ocupado por los logs.
+x-security: &security
+  restart: unless-stopped
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+# La mezcla YAML reutiliza la seguridad y la configuración común de ambas réplicas.
+x-web: &web
+  <<: *security
+  image: p12-web:1.0
+  build:
+    context: ./app
+    dockerfile: Dockerfile
+
+  # Ejecuta la aplicación con el UID y GID sin privilegios de la imagen.
+  user: "10001:10001"
+
+  # expose documenta el puerto interno sin publicarlo en el host.
+  expose:
+    - "8000"
+
+  networks:
+    - frontend
+    - backend
+
+  secrets:
+    - db_app_password
+
+  # Espacio temporal en memoria: sin ejecución, bits setuid ni dispositivos.
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+
+  # Acota memoria, CPU y número de tareas para contener el consumo.
+  mem_limit: 256m
+  cpus: 0.50
+  pids_limit: 100
+
+  # Espera a que PostgreSQL supere su comprobación antes de iniciar la aplicación.
+  depends_on:
+    db:
+      condition: service_healthy
+
+  # Comprueba periódicamente la salud de la aplicación y su acceso a PostgreSQL.
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)"
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 20s
+
+services:
+
+  # Primera capa: proxy y balanceador accesible solo desde el propio host.
+  nginx:
+    <<: *security
+    image: nginxinc/nginx-unprivileged:stable-alpine
+
+    entrypoint: ["nginx"]
+    command: ["-g", "daemon off;"]
+
+    # ports publica el puerto; la dirección loopback evita exponerlo en otras interfaces.
+    ports:
+      - "127.0.0.1:8080:8080"
+
+    networks:
+      - frontend
+
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 50
+
+    # Espera a que ambas réplicas estén sanas al arrancar.
+    depends_on:
+      web1:
+        condition: service_healthy
+      web2:
+        condition: service_healthy
+
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - -q
+        - -O
+        - /dev/null
+        - http://127.0.0.1:8080/nginx-health
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Segunda capa: dos réplicas con la misma configuración.
+  web1:
+    <<: *web
+
+  web2:
+    <<: *web
+
+  # Tercera capa: PostgreSQL sin puerto publicado en el host.
+  db:
+    <<: *security
+    image: postgres:17-alpine
+
+    user: "70:70"
+
+    environment:
+      POSTGRES_DB: webdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_admin_password
+      # SCRAM-SHA-256 protege la autenticación por contraseña.
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+
+    expose:
+      - "5432"
+
+    networks:
+      - backend
+
+    secrets:
+      - db_admin_password
+      - db_app_password
+
+    # El volumen conserva los datos; el script se monta en solo lectura para la inicialización.
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+      - /run/postgresql:rw,noexec,nosuid,nodev,size=16m,uid=70,gid=70,mode=3775
+
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 150
+    shm_size: 128m
+    stop_grace_period: 30s
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$(cat /run/secrets/db_app_password)"
+          PGCONNECT_TIMEOUT=3
+          psql -h 127.0.0.1 -U webapp -d webdb
+          -tAc 'SELECT 1 FROM records LIMIT 1' > /dev/null
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+
+# Solo las aplicaciones conectan ambas redes; backend es interna y no tiene salida externa.
+networks:
+  frontend:
+    driver: bridge
+
+  backend:
+    driver: bridge
+    internal: true
+
+# Volumen independiente del ciclo de vida de los contenedores.
+volumes:
+  postgres_data:
+
+# Los secretos se montan como archivos en los servicios autorizados.
+secrets:
+  db_admin_password:
+    file: ./secrets/db_admin_password.txt
+
+  db_app_password:
+    file: ./secrets/db_app_password.txt

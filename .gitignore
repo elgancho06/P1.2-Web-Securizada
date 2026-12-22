@@ -1,0 +1,30 @@
+# Credenciales locales excluidas de Git; se permite conservar el marcador del directorio.
+secrets/*
+!secrets/.gitkeep
+
+# Excluye variables locales y permite una plantilla de ejemplo.
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Excluye certificados y claves privadas locales.
+*.pem
+*.key
+
+# Configuración local de editores.
+.vscode/
+.idea/
+
+# Archivos locales del sistema.
+.DS_Store
+Thumbs.db
+
+# Excluye evidencias locales y conserva el marcador del directorio.
+evidencias/*
+!evidencias/.gitkeep

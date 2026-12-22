@@ -1,0 +1,6 @@
+# Solo se envían al contexto de construcción los archivos necesarios.
+*
+!app.py
+!requirements.txt
+!Dockerfile
+!.dockerignore

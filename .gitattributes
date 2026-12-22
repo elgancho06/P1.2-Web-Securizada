@@ -1,0 +1,8 @@
+# Normaliza texto y fija LF para los archivos usados en el entorno Linux.
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.sql text eol=lf
+*.yml text eol=lf
+*.conf text eol=lf
+Dockerfile text eol=lf
